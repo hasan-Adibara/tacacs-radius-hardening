@@ -1,2 +1,27 @@
-# tacacs-radius-hardening
-assessment and hardening guide for tacacs+ and radius deployments underpinning device administration and network access
+# TACACS+ and RADIUS Hardening
+
+The AAA plane sits under every device login, every network access decision and every admin session in a telco estate, and it is routinely deployed with shared secrets from vendor quick-start guides and traffic that leaks what it should protect. This guide covers assessing TACACS+ and RADIUS deployments end to end, with findings framed so the network team - the people who own the servers and have never been in a pentest report before - can act on them.
+
+## Why the
+
+AAA plane is a crown-jewel finding
+
+Compromise of the AAA plane is compromise of every device that trusts it. RADIUS shared secrets and TACACS+ credentials both authenticate the administrative relationship between thousands of devices and a handful of servers; a foothold on the AAA server or knowledge of one widely reused secret converts directly into device access across the estate (ATT&CK T1552/T1550 territory: unsecured credentials and alternate authentication material). The scale is the multiplier: in enterprise networks a weak AAA posture is bad, in a telco network with 30,000 managed nodes it is a strategic finding, and the report should quantify the device count behind each server pair.
+
+## Transport and secrets: the two findings that are almost always there
+
+RADIUS over UDP with the classic shared-secret model is the baseline reality: the password/attributes are obfuscated with an MD5-based scheme keyed by the shared secret and a request authenticator, and the protocol's known weaknesses (authenticator reuse in some implementations, response forgery with a known secret) mean the transport findings are structural, not configurational. The assessment measures the deployment against the modern alternative: RADIUS over TLS (RADSEC, RFC 6614) or at minimum RADIUS over DTLS, and TACACS+ with its encryption enabled and a strong single-use key. The findings I expect on most estates: shared secrets that are the vendor default or a password-strength joke (`cisco123` remains a live classic), the same secret reused across hundreds of devices and multiple server pairs (one config leak = estate-wide), and secrets visible in plaintext in config backups, ticket systems and RANCID/Oxidized-style repositories whose access control nobody reviewed.
+
+TACACS+ specifics: verify encryption is actually negotiated (some platform defaults and integrator templates shipped with the encryption flag disabled historically - check the running config, not the template), review the authorization model for what the server actually enforces (command authorization sets, per-group command filters, privilege mapping), and look for the pattern where all admin users share one TACACS+ account because per-user accounting "was on the roadmap".
+
+## Server hardening and the integration layer
+
+The AAA servers themselves get a full host review: OS baseline, patch currency, management plane isolation (these servers are reachable from device management VLANs by necessity, which makes their own admin interfaces the pivot point - who can reach the AAA server's SSH from the corporate LAN?), redundant-pair configuration drift (primary and secondary with different policies is a failover finding that bites during exactly the incidents where failover matters), and the logging posture - accounting records are an investigation dataset, and their retention and integrity matter.
+
+The integration layer is where telco-specific work lives: which EAP methods the RADIUS backend accepts for 802.1X (EAP-TLS with proper validation versus PEAP-MSCHAPv2 with its credential-exposure profile), certificate handling for EAP-TLS (CA operational security, expiry monitoring - an expired RADIUS certificate locks a wireless estate out of itself, and I have watched it happen on a Monday morning), and whether the AAA infrastructure serving device administration is the same infrastructure serving network access, which couples two different compromise domains into one server pair.
+
+## Evidence discipline specific to this domain
+
+One rule overrides everything in this assessment: shared secrets and AAA credentials that appear in gathered configs are handled as incident material, not report content. Collect config evidence through the client's own process (they run the show-commands and hand you redacted output), never export the AAA block yourself into your evidence store, and if you encounter a plaintext secret, report its existence, rotation requirement and exposure path without reproducing the value. Test failover behavior by config-path review rather than by killing servers - the outage risk of active failover testing is never worth the finding. Anchor remediation to the CIS network device benchmarks (the AAA sections are mature and network engineers already track them), and put the per-device secret rotation plan on the remediation list with a device-count estimate, because rotation across a telco fleet is a project, not a ticket.
+
+Scope and authorization. AAA assessment is primarily configuration review with client- provided, redacted evidence; any active authentication testing against the AAA servers or 802.1X estate is limited to designated test accounts, agreed windows, and explicit approval for anything that could affect live access control.
