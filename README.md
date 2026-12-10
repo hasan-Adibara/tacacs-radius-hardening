@@ -14,7 +14,7 @@ TACACS+ encrypts the packet body -- usernames, commands, and responses -- with a
 ! the line that quietly holds the network together, on ten thousand devices
 tacacs server AAA-PRIMARY
  address ipv4 10.0.99.10
- key 7 08334D40081C0B0A0A00    ! type-7 -- reversible obfuscation, not encryption
+ key 7 08334D40081C0B0A0A00 ! type-7 -- reversible obfuscation, not encryption
 !
 radius server LEGACY-EAP
  address ipv4 10.0.99.20 auth-port 1812 acct-port 1813
@@ -29,10 +29,10 @@ The difference between a mature and a naive AAA deployment is visible in one pla
 
 ```
 group = net-operators {
-  service = exec { priv-lvl = 7 }
-  cmd = show { permit .* }
-  cmd = configure { deny .* }
-  cmd = no { permit "shutdown" deny .* }
+ service = exec { priv-lvl = 7 }
+ cmd = show { permit .* }
+ cmd = configure { deny .* }
+ cmd = no { permit "shutdown" deny .* }
 }
 ```
 
@@ -45,8 +45,8 @@ Every AAA deployment faces the availability-versus-security tension, and the wro
 ```
 ! the failure-open pattern I find most often
 aaa authentication login VTY-ACCESS group tacacs+ local none
-!                              ^^^^^^^^^^^^^^^^^^^^^^^ ^^^^^^ ^^^^
-!                              primary path            fallback then NO AUTH AT ALL
+! ^^^^^^^^^^^^^^^^^^^^^^^ ^^^^^^ ^^^^
+! primary path fallback then NO AUTH AT ALL
 ```
 
 The same question applies to RADIUS in admin paths: RADIUS over UDP with no retransmission discipline in older stacks made teams nervous, and nervousness got resolved by widening fallback. The fallback path is the design attackers actually probe, because it is the one configured under deadline pressure and reviewed least. An attacker who can suppress AAA reachability (or just waits for a WAN outage) inherits whatever the fallback was -- and on flat management networks, the suppression can be as simple as being on the right VLAN when the daemon is down.
@@ -65,7 +65,7 @@ The numbers that move AAA conversations are fleet-spread numbers, because the co
 
 ## Opsec and cost accounting
 
-The assessment is config-review-heavy and thus quiet, but the accounting still has teeth. The review pass (config extracts, AAA daemon config, method lists, secret inventory): read-only, zero network artifacts. The reachability mapping: routing-table and firewall analysis, no packets sent. The loud steps, ranked: any live authentication test against the AAA daemon (each test login is an artifact in the AAA server's own logs -- designated test accounts only), and the fallback test discussed above (lab-only in my practice). What I refuse: no rogue daemon on production segments, no AAA reachability suppression on live devices, no lockout probing on the AAA identity store. Client-side cost: config extracts from a device sample plus the full AAA server config, roughly half a day of a network engineer; the return is a span inventory that turns "improve AAA" into a sequenced backlog. One accounting line clients do not expect: the config-backup repository is part of the AAA attack surface, because that is where the secrets actually live.
+The assessment is config-review-heavy and therefore quiet, but the accounting still has teeth. The review pass (config extracts, AAA daemon config, method lists, secret inventory): read-only, zero network artifacts. The reachability mapping: routing-table and firewall analysis, no packets sent. The loud steps, ranked: any live authentication test against the AAA daemon (each test login is an artifact in the AAA server's own logs -- designated test accounts only), and the fallback test discussed above (lab-only in my practice). What I refuse: no rogue daemon on production segments, no AAA reachability suppression on live devices, no lockout probing on the AAA identity store. Client-side cost: config extracts from a device sample plus the full AAA server config, roughly half a day of a network engineer; the return is a span inventory that turns "improve AAA" into a sequenced backlog. One accounting line clients do not expect: the config-backup repository is part of the AAA attack surface, because that is where the secrets actually live.
 
 ## Failure modes: how AAA assessments mislead
 
@@ -91,6 +91,53 @@ Read the table this way: the cheapest rows convert a single device compromise in
 The AAA server is the best detection point for network-device compromise, and almost nobody uses it as one. Concrete telemetry I build on: TACACS+ accounting records (cmd accounts) streamed to the SIEM with alerts on first-time command patterns per principal -- an engineer's account suddenly running configuration commands outside change windows is the insider-threat and compromised-credential signature in one; authentication failure bursts per source device (a device failing AAA repeatedly is a misconfiguration or an attacker playing with its config); privilege-level changes and local-user creation commands (`username`, `enable secret`, `no username`) as named alert conditions; and the network-side view -- flows to TCP/49 from sources outside the declared AAA client list, either a rogue device enrollment or someone probing the AAA service itself. Plus the boring control that decides everything: config-drift monitoring that diffs running configs daily, because the attacker's first act after winning device access is usually a persistent local user, and that edit is a one-line diff nobody should catch by hand.
 
 One pattern recurs on every telco assessment: the shared-secret inventory is always shorter than reality. On one estate the "documented" TACACS secret turned out to be one of three in production -- the second from a pre-acquisition network, the third from a vendor staging deployment nobody decommissioned, all three in the same config-backup repository with helpdesk read access. AAA secrets are not configuration; they are credentials with a decade of unmanaged lifecycle, and they should live in the same vault discipline as domain admin passwords.
+
+## The dialectic: TACACS+/RADIUS defended at full strength, then the drift
+
+State the defense better than the AAA vendors do. A hardened AAA deployment is a real control plane: per-command authorization with deny-by-default sets per role, per-device secrets in a vault, TCP/49 pinned to declared clients, accounting streamed to the SIEM, fallback reduced to per-device break-glass, RADIUS confined to EAP, and the AAA servers managed as Tier-0. Against that deployment, the classic kills all fail: a captured pcap yields no reusable credential, one leaked secret buys one device, and a rogue daemon finds no takers.
+
+The bypass evolution, in the order it ran. Round one: credential theft from configs -- type-7 reversal answered by type-8 migration, though the wire secret was the real finding; vault-stored per-device secrets closed most of it. Round three: attacks on transport -- cleartext command authorization and on-path response manipulation against the obfuscated payload. Round four, current: the AAA daemon itself as the target -- a compromised daemon answers every device honestly, and no per-device secret helps because the attacker sits at the root of the trust graph. Where does the defense genuinely hold? At every device-to-server interaction where the secret model and command authorization are intact. Where it fails: the daemon and the config-backup repository -- the two places all secrets and all trust meet.
+
+## End-to-end trace: one login, from keyboard to configure terminal
+
+Follow operator jdoe logging into a catalyst switch via TACACS+ and running one command.
+
+1. Connection, "keyboard -> vty": SSH lands on the vty line; the line's method list determines everything downstream.
+2. Authentication START, "vty -> daemon": the switch sends the username over TCP 49, packet body XOR-obfuscated with the pseudo-pad derived from the shared secret.
+3. Reply and CONTINUE, "daemon -> vty": REPLY gets PASS, the password round-trips -- an attacker holding the secret reads all of it; everyone else sees ciphertext.
+4. Authorization, "authn success -> per-command checks": an Authorization REQUEST goes out; the daemon answers with priv-lvl per the command set.
+5. The command, "keystroke -> decision": jdoe types `configure terminal`; a `cmd = configure { deny .* }` set returns ERROR and the command never runs.
+6. Accounting, "decision -> audit trail": permit or deny, an ACCOUNTING record with the command text leaves for the daemon.
+7. The defender's gap: if accounting stops at the daemon's local disk, step 6 happened for nobody; if con runs a `local` method list, a console cable bypasses the whole chain.
+
+## The same weakness, three tiers of attacker
+
+A script kiddie scans for TCP/49, tries public TACACS+ key-reversal tooling on any type-7 keys found in config leaks, and logs into anything that still answers with default credentials -- loud, and mostly extinct against a fleet with any hygiene.
+
+An organized intrusion set targets the config-backup repository first:. With the secret they run a rogue daemon -- but only after mapping which devices would accept it. Defenders see, at most, a TCP/49 flow from an undeclared source.
+
+The advanced actor skips the devices entirely:. Prediction: tier one generates failed-login noise, tier two generates one undeclared flow, tier three generates nothing until a config diff shows a change the AAA server itself reported -- which is why the daemon's own audit log is the last sensor standing.
+
+## A detection rule for the control plane
+
+The per-command accounting rule I deploy as the minimum viable AAA detection, in SPL over TACACS+ accounting:
+
+```spl
+index=network tacacs_action=command
+| stats values(cmd) as commands count by user, device, _time
+| lookup privileged_commands cmd OUTPUT is_sensitive
+| where is_sensitive=1
+| join user [| inputlookup change_windows.csv
+ | where now() >= start AND now() <= end
+ | fields user ]
+| eval verdict = "sensitive command outside change window"
+```
+
+The false-positive budget: break-glass and emergency changes by on-call staff fire this rule by design -- roughly a handful per week in a large estate, each closed by matching the change ticket. What I refuse to tune away: `no username` and `username` commands from any principal outside the identity-management service account, which is the persistent-local-user signature and near-zero-FP by construction.
+
+## What I would hunt next
+
+Three adjacent surfaces. First, the AAA server's own admins: which identity store it binds to, whether its admins are the network admins themselves -- the daemon is Tier-0 and nobody inventories its administrators. Second, the config-backup pipeline: every tool that pulls device configs (RANCID, Oxidized, vendor clouds) holds every secret in one place with its own access model; I would audit its permissions before auditing any device. Third, the per-line method-list matrix: console, vty, HTTP/RESTCONF, and aux lines each carry their own lists, and audits that check only vty leave the rest unmeasured.
 
 **The line I will sign: the AAA server is not a support service for the network -- it is the network's actual front door, and everything else is decoration. Judge a network by who can run `configure terminal`, not by where the firewalls are.**
 
