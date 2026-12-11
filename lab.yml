@@ -1,0 +1,16 @@
+# tacacs-radius-hardening lab -- offline AAA config audit
+# Runs the POC's config-review pass against the built-in fixtures in a
+# throwaway python container. No network services, no devices, no AAA daemon.
+# Usage:
+#   docker compose -f tacacs-radius-hardening-lab.yml up --build
+# Expected: selftest prints findings for fixture A (type-7 reversal, secret
+# reuse, `none` fallback, line-coverage gaps) and exits 0.
+services:
+  aaa-audit:
+    image: python:3.11-slim
+    working_dir: /work
+    volumes:
+      - ../v5-poc/tacacs-radius-hardening-poc.py:/work/audit.py:ro
+      - ./out:/work/out
+    command: >
+      sh -c "python audit.py --selftest && echo selftest ok > /work/out/selftest.log"
