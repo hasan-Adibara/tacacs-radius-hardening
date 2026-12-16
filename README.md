@@ -163,13 +163,13 @@ Expected output from `--selftest`: `[HIGH][type7] key 7 08334D40081C0B0A0A00 rev
 
 **Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
 
-## The senior layer
+## Past the basics
 
-### Where it breaks at scale
+### When the estate gets big
 Shared-secret rotation and authPriv migration are the known work; the senior surface is *authorization-scope drift* — TACACS+ command authorization sets that grew exception by exception until a helpdesk role can reload a core switch, and RADIUS deployments where the network policy silently trusts the NAS to enforce what the server only suggests. At scale you are auditing the authorization *matrix*, not the transport.
 
-### The advanced variant
+### Going deeper
 Two lines past hardening: test the trust boundary itself (spoof a NAS, replay an accounting packet, attempt command authorization bypass when the server's shared secret is known to a compromised device — because a compromised edge device with the TACACS key is an authorization oracle), and audit the *accounting side* — commands that never reach the log because the session fell back to local authentication mid-failure. The advanced report correlates authorization policy against the job roles it actually serves, naming every edge where role and reality diverge.
 
-### The hand-off
+### The neighboring repos
 The transport-layer posture pairs with `ssl-tls-configuration-review`; the device-side fallback behavior is `network-device-credential-hygiene`; the session-integrity angle connects to `smb-relay-notes`' replay mindset.
